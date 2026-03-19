@@ -38,13 +38,19 @@ interface SelectedFile {
 }
 
 // Initialize Gemini
-const GEMINI_KEY = "AIzaSyDxdPoyukB_kw_BWU7-yWVP2Z3vr6bwUR4";
-const genAI = new GoogleGenAI({ apiKey: GEMINI_KEY });
+const GEMINI_KEY = import.meta.env.VITE_GEMINI_API_KEY;
+if (!GEMINI_KEY && typeof window !== 'undefined') {
+  console.warn("VITE_GEMINI_API_KEY no encontrada en el ambiente. Configúrala en Vercel.");
+}
+const genAI = new GoogleGenAI({ apiKey: GEMINI_KEY || "dummy_key" });
 
 // Initialize OpenRouter
-const OPENROUTER_KEY = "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";
+const OPENROUTER_KEY = import.meta.env.VITE_OPENROUTER_API_KEY;
+if (!OPENROUTER_KEY && typeof window !== 'undefined') {
+  console.warn("VITE_OPENROUTER_API_KEY no encontrada en el ambiente. Configúrala en Vercel.");
+}
 const openrouter = new OpenRouter({
-  apiKey: OPENROUTER_KEY
+  apiKey: OPENROUTER_KEY || "dummy_key"
 });
 
 const MODELS = [
