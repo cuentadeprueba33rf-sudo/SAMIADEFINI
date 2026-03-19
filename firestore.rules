@@ -71,10 +71,10 @@ service cloud.firestore {
              hasRequiredFields(['uid', 'email', 'createdAt']) &&
              data.uid is string && data.uid == request.auth.uid &&
              isValidEmail(data.email) &&
-             (data.displayName == null || (data.displayName is string && data.displayName.size() < 100)) &&
-             (data.photoURL == null || isValidUrl(data.photoURL)) &&
+             (data.get('displayName', null) == null || (data.displayName is string && data.displayName.size() < 100)) &&
+             (data.get('photoURL', null) == null || isValidUrl(data.photoURL)) &&
              data.createdAt is timestamp &&
-             (data.glassTransparency == null || (data.glassTransparency is number && data.glassTransparency >= 0 && data.glassTransparency <= 100));
+             (data.get('glassTransparency', null) == null || (data.glassTransparency is number && data.glassTransparency >= 0 && data.glassTransparency <= 100));
     }
 
     function isValidSession(data, userId) {
@@ -95,8 +95,8 @@ service cloud.firestore {
              data.role in ['user', 'ai'] &&
              data.content is string && data.content.size() <= 10000 &&
              data.timestamp is timestamp &&
-             (data.files == null || (data.files is list && data.files.size() <= 5)) &&
-             (data.reasoning_details == null || data.reasoning_details is map);
+             (data.get('files', null) == null || (data.files is list && data.files.size() <= 5)) &&
+             (data.get('reasoning_details', null) == null || data.reasoning_details is map);
     }
 
     // ===============================================================
