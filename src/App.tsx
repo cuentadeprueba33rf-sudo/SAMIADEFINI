@@ -1,5 +1,5 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Send, Bot, User, Sparkles, Loader2, Trash2, Plus, Mic, Menu, UserCircle, Globe, X, Info, ShieldCheck, Image as ImageIcon, FileText, Camera, Layout, Code, Eye, Maximize2, Minimize2, Download, Copy, Check } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { Send, Bot, User, Sparkles, Loader2, Trash2, Plus, Mic, Menu, UserCircle, Globe, X, Info, ShieldCheck, Image as ImageIcon, FileText, Camera, Layout, Code, Eye, Maximize2, Minimize2, Download, Copy, Check, LogOut, LogIn } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
 import { GoogleGenAI } from "@google/genai";
@@ -7,6 +7,72 @@ import { OpenRouter } from "@openrouter/sdk";
 import { cn } from './lib/utils';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
+import { 
+  auth, 
+  db, 
+  loginWithGoogle, 
+  logout, 
+  onAuthStateChanged, 
+  collection, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  getDocs, 
+  query, 
+  where, 
+  orderBy, 
+  onSnapshot, 
+  deleteDoc, 
+  updateDoc, 
+  Timestamp,
+  handleFirestoreError,
+  OperationType,
+  User as FirebaseUser
+} from './firebase';
+
+// Error Boundary Component
+class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean, error: any }> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+
+  static getDerivedStateFromError(error: any) {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: any, errorInfo: any) {
+    console.error("Uncaught error:", error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      let errorMessage = "Algo salió mal.";
+      try {
+        const parsedError = JSON.parse(this.state.error.message);
+        errorMessage = `Error de Firestore: ${parsedError.error} en ${parsedError.path}`;
+      } catch (e) {
+        errorMessage = this.state.error.message || errorMessage;
+      }
+
+      return (
+        <div className="flex flex-col items-center justify-center h-screen bg-[#0d0d0d] text-white p-6 text-center">
+          <ShieldCheck className="w-16 h-16 text-red-500 mb-4" />
+          <h1 className="text-2xl font-bold mb-2">Error Crítico</h1>
+          <p className="text-zinc-400 mb-6 max-w-md">{errorMessage}</p>
+          <button 
+            onClick={() => window.location.reload()}
+            className="px-6 py-2 bg-blue-600 hover:bg-blue-700 rounded-xl transition-all"
+          >
+            Reiniciar Aplicación
+          </button>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
 
 interface Message {
   id: string;
@@ -62,6 +128,16 @@ const MODELS = [
 ];
 
 export default function App() {
+  return (
+    <ErrorBoundary>
+      <SAMApp />
+    </ErrorBoundary>
+  );
+}
+
+function SAMApp() {
+  const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [isAuthReady, setIsAuthReady] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -83,108 +159,152 @@ export default function App() {
     extra: '',
     tone: ''
   });
-  
-  // Load sessions from localStorage
-  useEffect(() => {
-    const savedSessions = localStorage.getItem('sam_ia_sessions');
-    const savedTransparency = localStorage.getItem('sam_ia_transparency');
-    
-    if (savedSessions) {
-      try {
-        const parsed = JSON.parse(savedSessions);
-        // Convert string dates back to Date objects
-        const formatted = parsed.map((s: any) => ({
-          ...s,
-          timestamp: new Date(s.timestamp),
-          messages: s.messages.map((m: any) => ({
-            ...m,
-            timestamp: new Date(m.timestamp)
-          }))
-        }));
-        setSessions(formatted);
-        if (formatted.length > 0) {
-          setActiveSessionId(formatted[0].id);
-          setMessages(formatted[0].messages);
-        } else {
-          createNewChat();
-        }
-      } catch (e) {
-        console.error("Error loading sessions", e);
-        createNewChat();
-      }
-    } else {
-      createNewChat();
-    }
 
-    if (savedTransparency) {
-      setGlassTransparency(parseInt(savedTransparency));
-    }
+  // Auth Listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      setUser(u);
+      setIsAuthReady(true);
+      if (!u) {
+        setSessions([]);
+        setMessages([]);
+        setActiveSessionId(null);
+      }
+    });
+    return () => unsubscribe();
   }, []);
 
-  // Save sessions to localStorage
+  // Load User Profile and Transparency
   useEffect(() => {
-    if (sessions.length > 0) {
-      localStorage.setItem('sam_ia_sessions', JSON.stringify(sessions));
-    }
-  }, [sessions]);
+    if (!user) return;
 
-  // Save transparency to localStorage
-  useEffect(() => {
-    localStorage.setItem('sam_ia_transparency', glassTransparency.toString());
-  }, [glassTransparency]);
-
-  // Update active session when messages change
-  useEffect(() => {
-    if (activeSessionId) {
-      setSessions(prev => prev.map(s => {
-        if (s.id === activeSessionId) {
-          // Update title based on first message if it's still "Nuevo Chat"
-          let newTitle = s.title;
-          if (s.title === 'Nuevo Chat' && messages.length > 0) {
-            const firstUserMsg = messages.find(m => m.role === 'user');
-            if (firstUserMsg) {
-              newTitle = firstUserMsg.content.slice(0, 30) + (firstUserMsg.content.length > 30 ? '...' : '');
-            }
-          }
-          return { ...s, messages, title: newTitle };
+    const userDocRef = doc(db, 'users', user.uid);
+    const unsubscribe = onSnapshot(userDocRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if (data.glassTransparency !== undefined) {
+          setGlassTransparency(data.glassTransparency);
         }
-        return s;
-      }));
-    }
-  }, [messages]);
+      } else {
+        // Create user profile if it doesn't exist
+        setDoc(userDocRef, {
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+          photoURL: user.photoURL,
+          createdAt: Timestamp.now(),
+          glassTransparency: 10
+        }).catch(err => handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`));
+      }
+    }, (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`));
 
-  const createNewChat = () => {
-    const newSession: ChatSession = {
-      id: Date.now().toString(),
-      title: 'Nuevo Chat',
-      messages: [],
-      timestamp: new Date()
-    };
-    setSessions(prev => [newSession, ...prev]);
-    setActiveSessionId(newSession.id);
-    setMessages([]);
-    setIsSidebarOpen(false);
+    return () => unsubscribe();
+  }, [user]);
+
+  // Load Sessions from Firestore
+  useEffect(() => {
+    if (!user || !isAuthReady) return;
+
+    const sessionsRef = collection(db, 'users', user.uid, 'sessions');
+    const q = query(sessionsRef, orderBy('timestamp', 'desc'));
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const sessionList: ChatSession[] = snapshot.docs.map(doc => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          title: data.title,
+          timestamp: data.timestamp.toDate(),
+          messages: [] // Messages will be loaded separately for active session
+        };
+      });
+      setSessions(sessionList);
+      
+      if (sessionList.length > 0 && !activeSessionId) {
+        setActiveSessionId(sessionList[0].id);
+      }
+    }, (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/sessions`));
+
+    return () => unsubscribe();
+  }, [user, isAuthReady]);
+
+  // Load Messages for Active Session
+  useEffect(() => {
+    if (!user || !activeSessionId || !isAuthReady) return;
+
+    const messagesRef = collection(db, 'users', user.uid, 'sessions', activeSessionId, 'messages');
+    const q = query(messagesRef, orderBy('timestamp', 'asc'));
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const messageList: Message[] = snapshot.docs.map(doc => {
+        const data = doc.data();
+        return {
+          id: doc.id,
+          role: data.role,
+          content: data.content,
+          timestamp: data.timestamp.toDate(),
+          files: data.files,
+          reasoning_details: data.reasoning_details
+        };
+      });
+      setMessages(messageList);
+    }, (err) => handleFirestoreError(err, OperationType.LIST, `users/${user.uid}/sessions/${activeSessionId}/messages`));
+
+    return () => unsubscribe();
+  }, [user, activeSessionId, isAuthReady]);
+
+  // Save transparency to Firestore
+  useEffect(() => {
+    if (user && isAuthReady) {
+      const userDocRef = doc(db, 'users', user.uid);
+      updateDoc(userDocRef, { glassTransparency }).catch(err => {
+        // Ignore errors if doc doesn't exist yet (handled by profile creation effect)
+      });
+    }
+  }, [glassTransparency, user, isAuthReady]);
+
+  const createNewChat = async () => {
+    if (!user) {
+      loginWithGoogle().catch(console.error);
+      return;
+    }
+
+    const sessionId = Date.now().toString();
+    const sessionRef = doc(db, 'users', user.uid, 'sessions', sessionId);
+    
+    try {
+      await setDoc(sessionRef, {
+        id: sessionId,
+        userId: user.uid,
+        title: 'Nuevo Chat',
+        timestamp: Timestamp.now()
+      });
+      setActiveSessionId(sessionId);
+      setMessages([]);
+      setIsSidebarOpen(false);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/sessions/${sessionId}`);
+    }
   };
 
   const switchSession = (id: string) => {
-    const session = sessions.find(s => s.id === id);
-    if (session) {
-      setActiveSessionId(id);
-      setMessages(session.messages);
-      setIsSidebarOpen(false);
-    }
+    setActiveSessionId(id);
+    setIsSidebarOpen(false);
   };
 
-  const deleteSession = (e: React.MouseEvent, id: string) => {
+  const deleteSession = async (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    const newSessions = sessions.filter(s => s.id !== id);
-    setSessions(newSessions);
-    if (activeSessionId === id) {
-      if (newSessions.length > 0) {
-        switchSession(newSessions[0].id);
-      } else {
-        createNewChat();
+    if (!user) return;
+
+    const sessionRef = doc(db, 'users', user.uid, 'sessions', id);
+    try {
+      await deleteDoc(sessionRef);
+      if (activeSessionId === id) {
+        setActiveSessionId(null);
+        setMessages([]);
       }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${user.uid}/sessions/${id}`);
     }
   };
   const [canvasData, setCanvasData] = useState<CanvasData | null>(null);
@@ -301,17 +421,40 @@ export default function App() {
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if ((!input.trim() && selectedFiles.length === 0) || isLoading) return;
+    if ((!input.trim() && selectedFiles.length === 0) || isLoading || !user || !activeSessionId) {
+      if (!user) loginWithGoogle().catch(console.error);
+      return;
+    }
 
+    const messageId = Date.now().toString();
     const userMessage: Message = {
-      id: Date.now().toString(),
+      id: messageId,
       role: 'user',
       content: input.trim(),
       timestamp: new Date(),
       files: selectedFiles.length > 0 ? selectedFiles.map(f => ({ data: f.data, mimeType: f.mimeType, name: f.name })) : undefined
     };
 
-    setMessages(prev => [...prev, userMessage]);
+    // Save user message to Firestore
+    const userMsgRef = doc(db, 'users', user.uid, 'sessions', activeSessionId, 'messages', messageId);
+    try {
+      await setDoc(userMsgRef, {
+        ...userMessage,
+        timestamp: Timestamp.fromDate(userMessage.timestamp)
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/sessions/${activeSessionId}/messages/${messageId}`);
+    }
+
+    // Update session title if it's the first message
+    if (messages.length === 0) {
+      const sessionRef = doc(db, 'users', user.uid, 'sessions', activeSessionId);
+      const newTitle = userMessage.content.slice(0, 30) + (userMessage.content.length > 30 ? '...' : '');
+      updateDoc(sessionRef, { title: newTitle }).catch(err => 
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/sessions/${activeSessionId}`)
+      );
+    }
+
     setInput('');
     setSelectedFiles([]);
     setIsLoading(true);
@@ -389,13 +532,17 @@ export default function App() {
       let reasoningDetails: any = null;
       let currentCanvas: CanvasData | null = null;
       const aiMessageId = (Date.now() + 1).toString();
-      
-      setMessages(prev => [...prev, {
+      const aiMsgRef = doc(db, 'users', user.uid, 'sessions', activeSessionId, 'messages', aiMessageId);
+
+      // Create initial AI message in Firestore
+      await setDoc(aiMsgRef, {
         id: aiMessageId,
         role: 'ai',
-        content: "",
-        timestamp: new Date()
-      }]);
+        content: '',
+        timestamp: Timestamp.now(),
+        sessionId: activeSessionId,
+        userId: user.uid
+      });
 
       for await (const chunk of stream) {
         const content = chunk.choices[0]?.delta?.content;
@@ -425,19 +572,15 @@ export default function App() {
             setIsCanvasOpen(true);
           }
         }
-
-        if (chunk.usage) {
-          console.log("Reasoning tokens:", (chunk.usage as any).reasoningTokens);
-        }
       }
 
-      // Final check for canvas
+      // Final save to Firestore
       const { cleanText } = parseCanvasContent(fullResponse);
-      if (cleanText !== fullResponse) {
-        setMessages(prev => prev.map(m => 
-          m.id === aiMessageId ? { ...m, content: cleanText || `He generado un artefacto: **${currentCanvas?.title || 'Sin título'}**` } : m
-        ));
-      }
+      await updateDoc(aiMsgRef, {
+        content: cleanText || `He generado un artefacto: **${currentCanvas?.title || 'Sin título'}**`,
+        reasoning_details: reasoningDetails,
+        timestamp: Timestamp.now()
+      });
 
       // Reset exposure mode if active
       if (isExposureModeActive) {
@@ -558,6 +701,27 @@ export default function App() {
         </div>
 
         <div className="p-4 border-t border-zinc-800 space-y-4">
+          {user ? (
+            <div className="flex items-center gap-3 px-4 py-2 bg-zinc-800/50 rounded-xl mb-2">
+              <img src={user.photoURL || ''} alt={user.displayName || ''} className="w-8 h-8 rounded-full border border-zinc-700" />
+              <div className="flex-1 truncate">
+                <p className="text-xs font-bold truncate">{user.displayName}</p>
+                <p className="text-[10px] text-zinc-500 truncate">{user.email}</p>
+              </div>
+              <button onClick={logout} className="p-2 hover:bg-red-500/20 hover:text-red-400 rounded-lg transition-all" title="Cerrar Sesión">
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <button 
+              onClick={loginWithGoogle}
+              className="w-full flex items-center gap-3 px-4 py-3 bg-blue-600 hover:bg-blue-700 rounded-xl transition-all text-sm font-bold shadow-lg shadow-blue-600/20"
+            >
+              <LogIn className="w-4 h-4" />
+              Iniciar Sesión con Google
+            </button>
+          )}
+
           <div className="space-y-2">
             <div className="flex items-center justify-between px-2">
               <span className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest">Transparencia Glass</span>
@@ -643,6 +807,12 @@ export default function App() {
             >
               <Layout className="w-5 h-5" />
             </button>
+          )}
+          {user && (
+            <div className="flex items-center gap-2 px-3 py-1.5 bg-zinc-800/50 rounded-full border border-zinc-700">
+              <img src={user.photoURL || ''} alt={user.displayName || ''} className="w-5 h-5 rounded-full" />
+              <span className="text-xs font-medium text-zinc-300 hidden sm:inline">{user.displayName?.split(' ')[0]}</span>
+            </div>
           )}
           <button className="p-2 hover:bg-zinc-800 rounded-lg transition-colors">
             <UserCircle className="w-6 h-6 text-zinc-400" />
@@ -790,7 +960,33 @@ export default function App() {
           )}
         >
           <div className="max-w-3xl mx-auto space-y-6">
-            {messages.length === 0 ? (
+            {!user ? (
+              <motion.div 
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex flex-col items-center justify-center h-[60vh] text-center space-y-8"
+              >
+                <div className="w-20 h-20 rounded-3xl bg-gradient-to-br from-blue-600 to-purple-600 flex items-center justify-center shadow-2xl shadow-blue-600/20 mb-4">
+                  <Bot className="w-12 h-12 text-white" />
+                </div>
+                <div className="space-y-3">
+                  <h2 className="text-3xl md:text-4xl font-bold text-white tracking-tight">
+                    Bienvenido a SAM IA
+                  </h2>
+                  <p className="text-zinc-400 max-w-md mx-auto">
+                    Inicia sesión para guardar tus conversaciones y acceder a funciones avanzadas de inteligencia artificial.
+                  </p>
+                </div>
+                
+                <button 
+                  onClick={loginWithGoogle}
+                  className="flex items-center gap-3 px-8 py-4 rounded-2xl bg-blue-600 hover:bg-blue-700 transition-all text-lg font-bold shadow-xl shadow-blue-600/30 active:scale-95"
+                >
+                  <LogIn className="w-6 h-6" />
+                  Continuar con Google
+                </button>
+              </motion.div>
+            ) : messages.length === 0 ? (
             <motion.div 
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}

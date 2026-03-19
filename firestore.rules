@@ -1,0 +1,127 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: /users/{userId}
+    // Fields:
+    //   - uid: string (required)
+    //   - email: string (required, email format)
+    //   - displayName: string (optional)
+    //   - photoURL: string (optional, URL format)
+    //   - createdAt: timestamp (required)
+    //   - glassTransparency: number (optional, 0-100)
+    //
+    // Collection: /users/{userId}/sessions/{sessionId}
+    // Fields:
+    //   - id: string (required)
+    //   - userId: string (required, matches parent)
+    //   - title: string (required, max 100 chars)
+    //   - timestamp: timestamp (required)
+    //
+    // Collection: /users/{userId}/sessions/{sessionId}/messages/{messageId}
+    // Fields:
+    //   - id: string (required)
+    //   - sessionId: string (required, matches parent)
+    //   - userId: string (required, matches parent)
+    //   - role: string (required, 'user' or 'ai')
+    //   - content: string (required, max 10000 chars)
+    //   - timestamp: timestamp (required)
+    //   - files: list (optional, max 5 items)
+    //   - reasoning_details: map (optional)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'glassTransparency']) &&
+             hasRequiredFields(['uid', 'email', 'createdAt']) &&
+             data.uid is string && data.uid == request.auth.uid &&
+             isValidEmail(data.email) &&
+             (data.displayName == null || (data.displayName is string && data.displayName.size() < 100)) &&
+             (data.photoURL == null || isValidUrl(data.photoURL)) &&
+             data.createdAt is timestamp &&
+             (data.glassTransparency == null || (data.glassTransparency is number && data.glassTransparency >= 0 && data.glassTransparency <= 100));
+    }
+
+    function isValidSession(data, userId) {
+      return hasOnlyAllowedFields(['id', 'userId', 'title', 'timestamp']) &&
+             hasRequiredFields(['id', 'userId', 'title', 'timestamp']) &&
+             data.id is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() <= 100 &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidMessage(data, userId, sessionId) {
+      return hasOnlyAllowedFields(['id', 'sessionId', 'userId', 'role', 'content', 'timestamp', 'files', 'reasoning_details']) &&
+             hasRequiredFields(['id', 'sessionId', 'userId', 'role', 'content', 'timestamp']) &&
+             data.id is string &&
+             data.sessionId == sessionId &&
+             data.userId == userId &&
+             data.role in ['user', 'ai'] &&
+             data.content is string && data.content.size() <= 10000 &&
+             data.timestamp is timestamp &&
+             (data.files == null || (data.files is list && data.files.size() <= 5)) &&
+             (data.reasoning_details == null || data.reasoning_details is map);
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /sessions/{sessionId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSession(request.resource.data, userId);
+        allow update: if isOwner(userId) && isValidSession(request.resource.data, userId);
+        allow delete: if isOwner(userId);
+
+        match /messages/{messageId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId) && isValidMessage(request.resource.data, userId, sessionId);
+          allow update: if isOwner(userId) && isValidMessage(request.resource.data, userId, sessionId);
+          allow delete: if isOwner(userId);
+        }
+      }
+    }
+  }
+}
