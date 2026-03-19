@@ -187,14 +187,16 @@ function SAMApp() {
         }
       } else {
         // Create user profile if it doesn't exist
-        setDoc(userDocRef, {
+        const userData: any = {
           uid: user.uid,
-          email: user.email,
-          displayName: user.displayName,
-          photoURL: user.photoURL,
           createdAt: Timestamp.now(),
           glassTransparency: 10
-        }).catch(err => handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`));
+        };
+        if (user.email !== undefined) userData.email = user.email;
+        if (user.displayName !== undefined) userData.displayName = user.displayName;
+        if (user.photoURL !== undefined) userData.photoURL = user.photoURL;
+        
+        setDoc(userDocRef, userData).catch(err => handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`));
       }
     }, (err) => handleFirestoreError(err, OperationType.GET, `users/${user.uid}`));
 
@@ -419,11 +421,40 @@ function SAMApp() {
     return { canvas: null, cleanText: text };
   };
 
+  const [streamingMessage, setStreamingMessage] = useState<Message | null>(null);
+  
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if ((!input.trim() && selectedFiles.length === 0) || isLoading || !user || !activeSessionId) {
-      if (!user) loginWithGoogle().catch(console.error);
+    console.log("handleSend triggered", { input: input.trim(), isLoading, user: !!user, activeSessionId });
+    
+    if ((!input.trim() && selectedFiles.length === 0) || isLoading || !user) {
+      if (!user) {
+        console.log("No user, triggering login");
+        loginWithGoogle().catch(console.error);
+      }
       return;
+    }
+
+    let currentSessionId = activeSessionId;
+
+    // Create a new session if none is active
+    if (!currentSessionId) {
+      console.log("No active session, creating new one");
+      currentSessionId = Date.now().toString();
+      const sessionRef = doc(db, 'users', user.uid, 'sessions', currentSessionId);
+      try {
+        await setDoc(sessionRef, {
+          id: currentSessionId,
+          userId: user.uid,
+          title: input.trim().slice(0, 30) || 'Nuevo Chat',
+          timestamp: Timestamp.now()
+        });
+        setActiveSessionId(currentSessionId);
+      } catch (err) {
+        console.error("Error creating session:", err);
+        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/sessions/${currentSessionId}`);
+        return;
+      }
     }
 
     const messageId = Date.now().toString();
@@ -436,22 +467,30 @@ function SAMApp() {
     };
 
     // Save user message to Firestore
-    const userMsgRef = doc(db, 'users', user.uid, 'sessions', activeSessionId, 'messages', messageId);
+    const userMsgRef = doc(db, 'users', user.uid, 'sessions', currentSessionId, 'messages', messageId);
     try {
-      await setDoc(userMsgRef, {
-        ...userMessage,
+      console.log("Saving user message to Firestore");
+      const firestoreData: any = {
+        id: userMessage.id,
+        role: userMessage.role,
+        content: userMessage.content,
         timestamp: Timestamp.fromDate(userMessage.timestamp)
-      });
+      };
+      if (userMessage.files) {
+        firestoreData.files = userMessage.files;
+      }
+      await setDoc(userMsgRef, firestoreData);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/sessions/${activeSessionId}/messages/${messageId}`);
+      console.error("Error saving user message:", err);
+      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/sessions/${currentSessionId}/messages/${messageId}`);
     }
 
-    // Update session title if it's the first message
-    if (messages.length === 0) {
-      const sessionRef = doc(db, 'users', user.uid, 'sessions', activeSessionId);
+    // Update session title if it's the first message (and we didn't just set it)
+    if (messages.length === 0 && activeSessionId) {
+      const sessionRef = doc(db, 'users', user.uid, 'sessions', currentSessionId);
       const newTitle = userMessage.content.slice(0, 30) + (userMessage.content.length > 30 ? '...' : '');
       updateDoc(sessionRef, { title: newTitle }).catch(err => 
-        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/sessions/${activeSessionId}`)
+        handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}/sessions/${currentSessionId}`)
       );
     }
 
@@ -462,6 +501,7 @@ function SAMApp() {
     setError(null);
 
     try {
+      console.log("Preparing AI request");
       const openRouterMessages = messages.map(m => ({
         role: m.role === 'user' ? 'user' : 'assistant',
         content: m.content,
@@ -519,6 +559,7 @@ function SAMApp() {
         content: systemInstruction
       });
 
+      console.log("Calling OpenRouter API");
       const stream: any = await openrouter.chat.send({
         chatGenerationParams: {
           model: selectedModel,
@@ -532,16 +573,13 @@ function SAMApp() {
       let reasoningDetails: any = null;
       let currentCanvas: CanvasData | null = null;
       const aiMessageId = (Date.now() + 1).toString();
-      const aiMsgRef = doc(db, 'users', user.uid, 'sessions', activeSessionId, 'messages', aiMessageId);
-
-      // Create initial AI message in Firestore
-      await setDoc(aiMsgRef, {
+      
+      // Initialize streaming message in local state
+      setStreamingMessage({
         id: aiMessageId,
         role: 'ai',
         content: '',
-        timestamp: Timestamp.now(),
-        sessionId: activeSessionId,
-        userId: user.uid
+        timestamp: new Date()
       });
 
       for await (const chunk of stream) {
@@ -555,9 +593,11 @@ function SAMApp() {
         if (content) {
           fullResponse += content;
           
-          setMessages(prev => prev.map(m => 
-            m.id === aiMessageId ? { ...m, content: fullResponse, reasoning_details: reasoningDetails } : m
-          ));
+          setStreamingMessage(prev => prev ? ({
+            ...prev,
+            content: fullResponse,
+            reasoning_details: reasoningDetails
+          }) : null);
 
           // Try to parse canvas data from the accumulating response
           const canvasMatch = fullResponse.match(/\[CANVAS_START:(code|markdown|preview):(.*?)\]([\s\S]*?)(?:\[CANVAS_END\]|$)/);
@@ -575,12 +615,20 @@ function SAMApp() {
       }
 
       // Final save to Firestore
+      console.log("Saving AI response to Firestore");
       const { cleanText } = parseCanvasContent(fullResponse);
-      await updateDoc(aiMsgRef, {
+      const aiMsgRef = doc(db, 'users', user.uid, 'sessions', currentSessionId, 'messages', aiMessageId);
+      await setDoc(aiMsgRef, {
+        id: aiMessageId,
+        role: 'ai',
         content: cleanText || `He generado un artefacto: **${currentCanvas?.title || 'Sin título'}**`,
         reasoning_details: reasoningDetails,
-        timestamp: Timestamp.now()
+        timestamp: Timestamp.now(),
+        sessionId: currentSessionId,
+        userId: user.uid
       });
+
+      setStreamingMessage(null);
 
       // Reset exposure mode if active
       if (isExposureModeActive) {
@@ -589,11 +637,12 @@ function SAMApp() {
       }
 
     } catch (err: any) {
-      console.error(err);
+      console.error("Error in handleSend:", err);
       setError('SERVICE_UNAVAILABLE');
     } finally {
       setIsLoading(false);
       setIsStreaming(false);
+      setStreamingMessage(null);
     }
   };
 
@@ -1112,7 +1161,7 @@ function SAMApp() {
                 </motion.div>
               )}
 
-              {messages.map((msg) => (
+              {[...messages, ...(streamingMessage ? [streamingMessage] : [])].map((msg) => (
                 <motion.div
                   key={msg.id}
                   initial={{ opacity: 0, y: 10 }}
@@ -1181,7 +1230,7 @@ function SAMApp() {
             </AnimatePresence>
           )}
 
-          {isLoading && (
+          {isLoading && !streamingMessage && (
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
