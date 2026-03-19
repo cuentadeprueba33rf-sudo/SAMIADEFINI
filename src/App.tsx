@@ -38,7 +38,7 @@ interface SelectedFile {
 }
 
 // Initialize Gemini
-const GEMINI_KEY = process.env.GEMINI_API_KEY || "AIzaSyDxdPoyukB_kw_BWU7-yWVP2Z3vr6bwUR4";
+const GEMINI_KEY = "AIzaSyDxdPoyukB_kw_BWU7-yWVP2Z3vr6bwUR4";
 const genAI = new GoogleGenAI({ apiKey: GEMINI_KEY });
 
 // Initialize OpenRouter
