@@ -1,0 +1,5 @@
+{
+  "name": "SAM IA",
+  "description": "Una interfaz de chat moderna y minimalista potenciada por Google Gemini.",
+  "requestFramePermissions": ["camera"]
+}
