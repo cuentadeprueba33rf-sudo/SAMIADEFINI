@@ -474,7 +474,9 @@ function SAMApp() {
         id: userMessage.id,
         role: userMessage.role,
         content: userMessage.content,
-        timestamp: Timestamp.fromDate(userMessage.timestamp)
+        timestamp: Timestamp.fromDate(userMessage.timestamp),
+        sessionId: currentSessionId,
+        userId: user.uid
       };
       if (userMessage.files) {
         firestoreData.files = userMessage.files;
